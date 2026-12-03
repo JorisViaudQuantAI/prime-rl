@@ -308,6 +308,19 @@ def test_max_rl_mean_normalized():
     assert _max_rl(_make_group(rewards=[1.0, 1.0])) == pytest.approx([0.0, 0.0])
 
 
+@pytest.mark.parametrize("reward", [0.1, 0.2, 0.3, 0.7])
+@pytest.mark.parametrize("group_size", [8, 16, 32])
+def test_max_rl_equal_fractional_rewards_have_exactly_zero_advantage(reward, group_size):
+    # Downstream pruning compares against exactly zero, not a tolerance.
+    assert _max_rl(_make_group(rewards=[reward] * group_size)) == [0.0] * group_size
+
+
+def test_max_rl_distinct_fractional_rewards_keep_nonzero_advantage():
+    advantages = _max_rl(_make_group(rewards=[0.1, 0.100001] * 4))
+    assert all(advantage < 0 for advantage in advantages[::2])
+    assert all(advantage > 0 for advantage in advantages[1::2])
+
+
 def test_grpo_prompt_loss_aggregation_weights_sum_to_one_per_group():
     """Each group's rl weights total 1, spread as 1/T_q over its trainable tokens, whatever its length."""
     algo = GRPOAlgorithm(GRPOAlgoConfig(loss_aggregation="prompt"), clients=None)

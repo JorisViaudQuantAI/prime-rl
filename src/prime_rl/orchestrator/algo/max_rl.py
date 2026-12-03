@@ -25,8 +25,12 @@ class MaxRLAlgorithm(Algorithm):
         import torch  # only the trainer-side extras ship torch; an eval process never scores a group
 
         traces = [trace for _, trace in iter_trainable_traces(episodes)]
+        if not traces:
+            return
         rewards = torch.tensor([trace.reward for trace in traces], dtype=torch.float32)
         mean = rewards.mean()
-        advantages = torch.zeros_like(rewards) if mean <= 0 else (rewards - mean) / mean
+        # Equal finite rewards carry no relative learning signal, even if the mean rounds differently.
+        equal_rewards = torch.isfinite(rewards[0]) and (rewards == rewards[0]).all()
+        advantages = torch.zeros_like(rewards) if mean <= 0 or equal_rewards else (rewards - mean) / mean
         for trace, advantage in zip(traces, advantages.tolist(), strict=True):
             assign_advantage(trace, advantage)
