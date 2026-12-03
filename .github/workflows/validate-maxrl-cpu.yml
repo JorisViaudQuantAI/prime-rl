@@ -1,0 +1,74 @@
+name: MaxRL CPU validation (fork)
+
+on:
+  push:
+    branches: [fix/maxrl-equal-rewards]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-cpu:
+    if: github.repository == 'JorisViaudQuantAI/prime-rl'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      USERNAME_CI: CI_RUNNER
+      WANDB_MODE: offline
+      PYTEST_OUTPUT_DIR: /tmp/maxrl-tests
+      CUDA_VISIBLE_DEVICES: ""
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Init public submodules
+        run: |
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --recursive -- deps/verifiers deps/renderers deps/prime-envs deps/pydantic-config
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install native locked dependencies
+        run: uv sync --all-extras --all-packages --locked
+      - name: Verify native regression before fix
+        shell: bash
+        run: |
+          mkdir -p "$PYTEST_OUTPUT_DIR"
+          code=src/prime_rl/orchestrator/algo/max_rl.py
+          git show a87eeeadf58f876099078bd606accd775f8814a2:"$code" > "$code"
+          trap 'git restore --source=HEAD -- "$code"' EXIT
+          set +e
+          uv run --no-sync pytest tests/unit/orchestrator/test_advantage.py -k test_max_rl_equal_fractional_rewards_have_exactly_zero_advantage -m 'not gpu' --junitxml="$PYTEST_OUTPUT_DIR/red.xml"
+          status=$?
+          set -e
+          test "$status" -eq 1
+          uv run --no-sync python - "$PYTEST_OUTPUT_DIR/red.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          cases = list(root.iter("testcase"))
+          failed = [case for case in cases if case.find("failure") is not None]
+          assert len(cases) == 12 and not list(root.iter("error"))
+          assert failed and all(
+              "test_max_rl_equal_fractional_rewards" in c.attrib["name"]
+              and "AssertionError" in (c.find("failure").attrib.get("message", "") + (c.find("failure").text or ""))
+              for c in failed
+          )
+          print(f"Confirmed {len(failed)} native regression assertion failures out of 12")
+          PY
+      - name: Verify fixed native tests
+        run: uv run --no-sync pytest tests/unit/orchestrator/test_advantage.py -m 'not gpu' --junitxml="$PYTEST_OUTPUT_DIR/green.xml"
+      - name: Style and clean tree
+        run: |
+          uv run --no-sync ruff check src/prime_rl/orchestrator/algo/max_rl.py tests/unit/orchestrator/test_advantage.py
+          uv run --no-sync ruff format --check src/prime_rl/orchestrator/algo/max_rl.py tests/unit/orchestrator/test_advantage.py
+          git diff --exit-code
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: maxrl-native-reports
+          path: /tmp/maxrl-tests/*.xml
+          if-no-files-found: ignore
